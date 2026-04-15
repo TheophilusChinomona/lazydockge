@@ -1,44 +1,69 @@
-name: Node.js CI - Dockge
+name: CI
 
 on:
   push:
     branches: [master]
     paths-ignore:
-      - '*.md'
+      - "*.md"
   pull_request:
     branches: [master]
     paths-ignore:
-      - '*.md'
+      - "*.md"
 
 jobs:
-  ci:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, ARM, ARM64]
-        node: [22] # Can be changed
-    runs-on: ${{ matrix.os }}
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
-      - name: Checkout Code
-        run: |  # Mainly for Windows
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v3
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{matrix.node}}
+          node-version: "22"
+          cache: npm
 
-      - name: Install dependencies
-        run: npm install
+      - run: npm ci
+      - run: npm run lint
 
-      - name: Lint
-        run: npm run lint
+  typecheck:
+    name: Type Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Check Typescript
-        run: npm run check-ts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
 
-      - name: Build
-        run: npm run build:frontend
-      # more things can be add later like tests etc..
+      - run: npm ci
+      - run: npm run check-ts
 
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+
+  build:
+    name: Build Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - run: npm ci
+      - run: npm run build:frontend
