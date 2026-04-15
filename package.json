@@ -1,7 +1,12 @@
 {
-    "name": "dockge",
+    "name": "lazydockge",
     "version": "1.5.0",
     "type": "module",
+    "description": "A lightweight docker-compose UI with git-repo stacks and Traefik domain mapping — fork of louislam/dockge",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/TheophilusChinomona/lazydockge"
+    },
     "engines": {
         "node": ">= 22.14.0"
     },

@@ -1,6 +1,6 @@
 {
-    "name": "Dockge",
-    "short_name": "Dockge",
+    "name": "lazydockge",
+    "short_name": "lazydockge",
     "start_url": "/",
     "background_color": "#fff",
     "display": "standalone",
