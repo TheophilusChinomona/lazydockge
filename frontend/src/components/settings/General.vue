@@ -57,6 +57,20 @@
                 <div class="form-text"></div>
             </div>
 
+            <!-- Base Domain -->
+            <div class="mb-4">
+                <label class="form-label" for="baseDomain">
+                    {{ $t("Base domain") }}
+                </label>
+                <input
+                    id="baseDomain"
+                    v-model="settings.baseDomain"
+                    class="form-control"
+                    placeholder="example.com"
+                />
+                <div class="form-text">Used as the default suffix for Traefik hostnames. Can be overridden per-stack.</div>
+            </div>
+
             <!-- Save Button -->
             <div>
                 <button class="btn btn-primary" type="submit">

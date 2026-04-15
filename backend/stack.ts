@@ -19,6 +19,7 @@ import {
 import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
+import { loadMetadata, saveMetadata, generateWebhookSecret, StackMetadata } from "./stack-metadata";
 
 export class Stack {
 
@@ -70,11 +71,13 @@ export class Stack {
         }
 
         let obj = this.toSimpleJSON(endpoint);
+        const metadata = loadMetadata(this.path);
         return {
             ...obj,
             composeYAML: this.composeYAML,
             composeENV: this.composeENV,
             primaryHostname,
+            metadata,
         };
     }
 
@@ -174,8 +177,9 @@ export class Stack {
     /**
      * Save the stack to the disk
      * @param isAdd
+     * @param metadata optional metadata to write alongside the compose file
      */
-    async save(isAdd : boolean) {
+    async save(isAdd : boolean, metadata?: StackMetadata) {
         this.validate();
 
         let dir = this.path;
@@ -186,11 +190,87 @@ export class Stack {
                 throw new ValidationError("Stack name already exists");
             }
 
-            // Create the stack folder
+            // Git-backed stack: clone instead of creating directory
+            if (metadata?.source === "git" && metadata.git) {
+                const gitUrl = metadata.git.url;
+                const branch = metadata.git.branch || "main";
+
+                // Validate: public repos only in v0.1
+                if (gitUrl.includes("@") && !gitUrl.startsWith("https://")) {
+                    throw new ValidationError("Private repos are not supported in v0.1. Use a public repo or wait for v0.2.");
+                }
+
+                log.info("stack", `Cloning git repo ${gitUrl} (branch: ${branch}) into ${dir}`);
+                const cloneResult = await childProcessAsync.spawn("git", [
+                    "clone", "--depth", "1", "--branch", branch, gitUrl, dir,
+                ], {
+                    encoding: "utf-8",
+                });
+                if (cloneResult.exitCode !== 0) {
+                    const stderr = cloneResult.stderr?.toString() ?? "";
+                    // Clean up partial clone
+                    await fsAsync.rm(dir, { recursive: true,
+                        force: true });
+                    if (stderr.includes("Repository not found") || stderr.includes("could not read Username")) {
+                        throw new ValidationError("Private repos are not supported in v0.1. Use a public repo or wait for v0.2.");
+                    }
+                    throw new ValidationError(`Git clone failed: ${stderr}`);
+                }
+
+                // Verify compose file exists in the cloned repo
+                let composeFound = false;
+                for (const filename of acceptedComposeFileNames) {
+                    if (fs.existsSync(path.join(dir, filename))) {
+                        this._composeFileName = filename;
+                        composeFound = true;
+                        break;
+                    }
+                }
+                if (!composeFound) {
+                    await fsAsync.rm(dir, { recursive: true,
+                        force: true });
+                    throw new ValidationError("Cloned repo does not contain a compose.yaml (or docker-compose.yaml/.yml)");
+                }
+
+                // Append .dockge-stack.json to .gitignore
+                const gitignorePath = path.join(dir, ".gitignore");
+                let gitignore = "";
+                try {
+                    gitignore = fs.readFileSync(gitignorePath, "utf-8");
+                } catch {
+                    // .gitignore doesn't exist, create it
+                }
+                if (!gitignore.includes(".dockge-stack.json")) {
+                    const newline = gitignore.length > 0 && !gitignore.endsWith("\n") ? "\n" : "";
+                    fs.writeFileSync(gitignorePath, gitignore + newline + ".dockge-stack.json\n", "utf-8");
+                }
+
+                // Generate webhook secret and write metadata
+                const secret = generateWebhookSecret();
+                metadata.git.webhookSecret = secret;
+                saveMetadata(dir, metadata);
+
+                // Load compose from cloned repo
+                this._composeYAML = fs.readFileSync(path.join(dir, this._composeFileName), "utf-8");
+                // Load .env if present
+                try {
+                    this._composeENV = fs.readFileSync(path.join(dir, ".env"), "utf-8");
+                } catch {
+                    this._composeENV = "";
+                }
+                return;
+            }
+
+            // Local stack: create directory
             await fsAsync.mkdir(dir);
         } else {
             if (!await fileExists(dir)) {
                 throw new ValidationError("Stack not found");
+            }
+
+            // If metadata is provided, save it (for updates to existing stacks)
+            if (metadata) {
+                saveMetadata(dir, metadata);
             }
         }
 
@@ -205,6 +285,27 @@ export class Stack {
     }
 
     async deploy(socket : DockgeSocket) : Promise<number> {
+        // Handle traefik compose.override.yaml
+        const metadata = loadMetadata(this.path);
+        if (metadata.traefik?.enabled) {
+            const baseDomain = metadata.traefik.baseDomainOverride ?? await Settings.get("baseDomain") ?? "";
+            if (baseDomain) {
+                const { generateOverrideCompose } = await import("./traefik-labels");
+                const overrideYaml = generateOverrideCompose(this.name, metadata.traefik, baseDomain);
+                if (overrideYaml) {
+                    fs.writeFileSync(path.join(this.path, "compose.override.yaml"), overrideYaml, "utf-8");
+                }
+            } else {
+                log.warn("deploy", `Traefik enabled for stack "${this.name}" but no base domain configured. Skipping override generation.`);
+            }
+        } else {
+            // Remove compose.override.yaml if traefik was disabled
+            const overridePath = path.join(this.path, "compose.override.yaml");
+            if (fs.existsSync(overridePath)) {
+                fs.unlinkSync(overridePath);
+            }
+        }
+
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
         let exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("up", "-d", "--remove-orphans"), this.path);
         if (exitCode !== 0) {
@@ -219,6 +320,10 @@ export class Stack {
         if (exitCode !== 0) {
             throw new Error("Failed to delete, please check the terminal output for more information.");
         }
+
+        // Clear webhook log for this stack
+        const { webhookLog } = await import("./webhook-log");
+        webhookLog.clearStack(this.name);
 
         // Remove the stack folder
         await fsAsync.rm(this.path, {
@@ -553,7 +658,7 @@ export class Stack {
 
     async startService(socket: DockgeSocket, serviceName: string) {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", ["compose", "up", "-d", serviceName], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "up", "-d", serviceName ], this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to start service ${serviceName}, please check logs for more information.`);
         }
@@ -563,7 +668,7 @@ export class Stack {
 
     async stopService(socket: DockgeSocket, serviceName: string): Promise<number> {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", ["compose", "stop", serviceName], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "stop", serviceName ], this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to stop service ${serviceName}, please check logs for more information.`);
         }
@@ -573,7 +678,7 @@ export class Stack {
 
     async restartService(socket: DockgeSocket, serviceName: string): Promise<number> {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", ["compose", "restart", serviceName], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "restart", serviceName ], this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to restart service ${serviceName}, please check logs for more information.`);
         }

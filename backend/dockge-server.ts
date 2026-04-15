@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { MainRouter } from "./routers/main-router";
+import { WebhookRouter } from "./routers/webhook-router";
 import * as fs from "node:fs";
 import { PackageJson } from "type-fest";
 import { Database } from "./database";
@@ -50,6 +51,7 @@ export class DockgeServer {
      * List of express routers
      */
     routerList : Router[] = [
+        new WebhookRouter(),
         new MainRouter(),
     ];
 
