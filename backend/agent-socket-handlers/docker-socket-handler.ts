@@ -3,15 +3,21 @@ import { DockgeServer } from "../dockge-server";
 import { callbackError, callbackResult, checkLogin, DockgeSocket, ValidationError } from "../util-server";
 import { Stack } from "../stack";
 import { AgentSocket } from "../../common/agent-socket";
+import { loadMetadata, saveMetadata, generateWebhookSecret, StackMetadata } from "../stack-metadata";
+import { webhookLog } from "../webhook-log";
+import crypto from "crypto";
+import http from "http";
+import https from "https";
 
 export class DockerSocketHandler extends AgentSocketHandler {
     create(socket : DockgeSocket, server : DockgeServer, agentSocket : AgentSocket) {
         // Do not call super.create()
 
-        agentSocket.on("deployStack", async (name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown, callback) => {
+        agentSocket.on("deployStack", async (name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown, metadata : unknown, callback) => {
             try {
                 checkLogin(socket);
-                const stack = await this.saveStack(server, name, composeYAML, composeENV, isAdd);
+                const parsedMetadata = metadata as StackMetadata | undefined;
+                const stack = await this.saveStack(server, name, composeYAML, composeENV, isAdd, parsedMetadata);
                 await stack.deploy(socket);
                 server.sendStackList();
                 callbackResult({
@@ -25,10 +31,11 @@ export class DockerSocketHandler extends AgentSocketHandler {
             }
         });
 
-        agentSocket.on("saveStack", async (name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown, callback) => {
+        agentSocket.on("saveStack", async (name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown, metadata : unknown, callback) => {
             try {
                 checkLogin(socket);
-                await this.saveStack(server, name, composeYAML, composeENV, isAdd);
+                const parsedMetadata = metadata as StackMetadata | undefined;
+                await this.saveStack(server, name, composeYAML, composeENV, isAdd, parsedMetadata);
                 callbackResult({
                     ok: true,
                     msg: "Saved",
@@ -331,9 +338,112 @@ export class DockerSocketHandler extends AgentSocketHandler {
                 callbackError(e, callback);
             }
         });
+
+        // Regenerate webhook secret for a stack
+        agentSocket.on("regenerateStackWebhookSecret", async (stackName : unknown, callback) => {
+            try {
+                checkLogin(socket);
+                if (typeof(stackName) !== "string") {
+                    throw new ValidationError("Stack name must be a string");
+                }
+                const stackDir = server.stacksDir + "/" + stackName;
+                const metadata = loadMetadata(stackDir);
+                if (metadata.source !== "git" || !metadata.git) {
+                    throw new ValidationError("Stack is not git-backed");
+                }
+                metadata.git.webhookSecret = generateWebhookSecret();
+                saveMetadata(stackDir, metadata);
+                callbackResult({
+                    ok: true,
+                    webhookSecret: metadata.git.webhookSecret,
+                }, callback);
+            } catch (e) {
+                callbackError(e, callback);
+            }
+        });
+
+        // Test webhook by sending a signed POST to our own endpoint
+        agentSocket.on("testStackWebhook", async (stackName : unknown, callback) => {
+            try {
+                checkLogin(socket);
+                if (typeof(stackName) !== "string") {
+                    throw new ValidationError("Stack name must be a string");
+                }
+                const stackDir = server.stacksDir + "/" + stackName;
+                const metadata = loadMetadata(stackDir);
+                if (metadata.source !== "git" || !metadata.git) {
+                    throw new ValidationError("Stack is not git-backed");
+                }
+
+                const secret = metadata.git.webhookSecret;
+                const branch = metadata.git.branch;
+                const payload = JSON.stringify({
+                    ref: "refs/heads/" + branch,
+                    deleted: false,
+                    head_commit: { id: "test-commit-sha" },
+                });
+                const signature = "sha256=" + crypto.createHmac("sha256", secret).update(payload).digest("hex");
+
+                // Determine the base URL for self-request
+                const config = server.config;
+                const port = config.port ?? 5001;
+                const protocol = server.config.sslKey ? "https" : "http";
+                const baseUrl = `${protocol}://127.0.0.1:${port}`;
+
+                // Send the test webhook request
+                const result = await new Promise<{status: number, body: string}>((resolve, reject) => {
+                    const url = new URL(`/webhook/git/${encodeURIComponent(stackName)}`, baseUrl);
+                    const transport = url.protocol === "https:" ? https : http;
+                    const req = transport.request(url, {
+                        method: "POST",
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-Hub-Signature-256": signature,
+                        },
+                    }, (res) => {
+                        let body = "";
+                        res.on("data", (chunk) => {
+                            body += chunk;
+                        });
+                        res.on("end", () => {
+                            resolve({ status: res.statusCode ?? 0,
+                                body });
+                        });
+                    });
+                    req.on("error", reject);
+                    req.write(payload);
+                    req.end();
+                });
+
+                callbackResult({
+                    ok: true,
+                    status: result.status,
+                    body: result.body,
+                }, callback);
+            } catch (e) {
+                callbackError(e, callback);
+            }
+        });
+
+        // Get webhook delivery log for a stack
+        agentSocket.on("getWebhookLog", async (stackName : unknown, callback) => {
+            try {
+                checkLogin(socket);
+                if (typeof(stackName) !== "string") {
+                    throw new ValidationError("Stack name must be a string");
+                }
+                const records = webhookLog.getRecords(stackName);
+                callbackResult({
+                    ok: true,
+                    records,
+                }, callback);
+            } catch (e) {
+                callbackError(e, callback);
+            }
+        });
     }
 
-    async saveStack(server : DockgeServer, name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown) : Promise<Stack> {
+    async saveStack(server : DockgeServer, name : unknown, composeYAML : unknown, composeENV : unknown, isAdd : unknown, metadata?: StackMetadata) : Promise<Stack> {
         // Check types
         if (typeof(name) !== "string") {
             throw new ValidationError("Name must be a string");
@@ -349,7 +459,7 @@ export class DockerSocketHandler extends AgentSocketHandler {
         }
 
         const stack = new Stack(server, name, composeYAML, composeENV, false);
-        await stack.save(isAdd);
+        await stack.save(isAdd, metadata);
         return stack;
     }
 

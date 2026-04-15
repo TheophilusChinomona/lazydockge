@@ -106,6 +106,126 @@
                         </div>
                     </div>
 
+                    <!-- Source -->
+                    <div class="mb-3">
+                        <h4 class="mb-3">{{ $t("Source") }}</h4>
+                        <div class="shadow-box big-padding mb-3">
+                            <div class="mb-3">
+                                <div class="form-check">
+                                    <input id="sourceLocal" v-model="sourceType" class="form-check-input" type="radio" value="local" :disabled="!isEditMode && !isAdd">
+                                    <label class="form-check-label" for="sourceLocal">{{ $t("Local") }}</label>
+                                </div>
+                                <div class="form-check">
+                                    <input id="sourceGit" v-model="sourceType" class="form-check-input" type="radio" value="git" :disabled="!isEditMode && !isAdd">
+                                    <label class="form-check-label" for="sourceGit">{{ $t("Git repository") }}</label>
+                                </div>
+                            </div>
+
+                            <div v-if="sourceType === 'git'">
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Repository URL") }}</label>
+                                    <input v-model="gitUrl" type="text" class="form-control" placeholder="https://github.com/owner/repo.git" :disabled="!isEditMode && !isAdd">
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Branch") }}</label>
+                                    <input v-model="gitBranch" type="text" class="form-control" :disabled="!isEditMode && !isAdd">
+                                </div>
+
+                                <!-- Webhook info (shown after save) -->
+                                <div v-if="!isAdd && !isEditMode && stack.metadata?.source === 'git'" class="mt-3">
+                                    <div class="mb-3">
+                                        <label class="form-label">{{ $t("Webhook URL") }}</label>
+                                        <div class="input-group">
+                                            <input type="text" class="form-control" :value="webhookUrl" readonly>
+                                            <button class="btn btn-outline-secondary" type="button" @click="copyToClipboard(webhookUrl)">
+                                                <font-awesome-icon icon="copy" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div class="mb-3">
+                                        <label class="form-label">{{ $t("Webhook Secret") }}</label>
+                                        <div class="input-group">
+                                            <input :type="showSecret ? 'text' : 'password'" class="form-control" :value="webhookSecret" readonly>
+                                            <button class="btn btn-outline-secondary" type="button" @click="showSecret = !showSecret">
+                                                <font-awesome-icon :icon="showSecret ? 'eye-slash' : 'eye'" />
+                                            </button>
+                                            <button class="btn btn-outline-secondary" type="button" @click="copyToClipboard(webhookSecret)">
+                                                <font-awesome-icon icon="copy" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <div class="mb-3">
+                                        <button class="btn btn-outline-warning btn-sm me-2" @click="regenerateSecret">
+                                            <font-awesome-icon icon="rotate" /> {{ $t("Regenerate secret") }}
+                                        </button>
+                                        <button class="btn btn-outline-info btn-sm" @click="testWebhook">
+                                            <font-awesome-icon icon="vial" /> {{ $t("Test webhook") }}
+                                        </button>
+                                    </div>
+                                    <!-- Webhook log -->
+                                    <div v-if="webhookLog.length > 0">
+                                        <label class="form-label">{{ $t("Recent deliveries") }}</label>
+                                        <div class="table-responsive">
+                                            <table class="table table-sm table-striped">
+                                                <thead>
+                                                    <tr>
+                                                        <th>{{ $t("Time") }}</th>
+                                                        <th>{{ $t("IP") }}</th>
+                                                        <th>{{ $t("Valid") }}</th>
+                                                        <th>{{ $t("Deployed") }}</th>
+                                                        <th>{{ $t("Duration") }}</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <tr v-for="(record, idx) in webhookLog" :key="idx">
+                                                        <td>{{ formatTimestamp(record.timestamp) }}</td>
+                                                        <td>{{ record.sourceIP }}</td>
+                                                        <td>{{ record.signatureValid ? "✓" : "✗" }}</td>
+                                                        <td>{{ record.deployed ? "✓" : "✗" }}</td>
+                                                        <td>{{ record.duration }}ms</td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Traefik exposure -->
+                    <div class="mb-3">
+                        <h4 class="mb-3">{{ $t("Traefik exposure") }}</h4>
+                        <div class="shadow-box big-padding mb-3">
+                            <div class="form-check mb-3">
+                                <input id="traefikEnabled" v-model="traefikEnabled" class="form-check-input" type="checkbox" :disabled="!isEditMode">
+                                <label class="form-check-label" for="traefikEnabled">{{ $t("Expose via Traefik") }}</label>
+                            </div>
+                            <div v-if="traefikEnabled">
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Subdomain") }}</label>
+                                    <input v-model="traefikSubdomain" type="text" class="form-control" pattern="[a-z0-9][a-z0-9-]*" :disabled="!isEditMode" @input="validateSubdomain">
+                                    <div v-if="traefikHostnamePreview" class="form-text">{{ traefikHostnamePreview }}</div>
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Base domain override") }} ({{ $t("optional") }})</label>
+                                    <input v-model="traefikBaseDomainOverride" type="text" class="form-control" :placeholder="baseDomain || 'example.com'" :disabled="!isEditMode">
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Service") }}</label>
+                                    <select v-model="traefikService" class="form-select" :disabled="!isEditMode">
+                                        <option value="" disabled>{{ $t("Select a service") }}</option>
+                                        <option v-for="(_, name) in jsonConfig.services" :key="name" :value="name">{{ name }}</option>
+                                    </select>
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label">{{ $t("Port") }}</label>
+                                    <input v-model.number="traefikPort" type="number" class="form-control" min="1" max="65535" :disabled="!isEditMode">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Containers -->
                     <h4 class="mb-3">{{ $tc("container", 2) }}</h4>
 
@@ -349,6 +469,21 @@ export default {
             newContainerName: "",
             stopServiceStatusTimeout: false,
             stopDockerStatsTimeout: false,
+            // Source metadata
+            sourceType: "local",
+            gitUrl: "",
+            gitBranch: "main",
+            webhookSecret: "",
+            showSecret: false,
+            webhookLog: [],
+            // Traefik metadata
+            traefikEnabled: false,
+            traefikSubdomain: "",
+            traefikService: "",
+            traefikPort: 80,
+            traefikBaseDomainOverride: "",
+            // Base domain from settings
+            baseDomain: "",
         };
     },
     computed: {
@@ -431,6 +566,26 @@ export default {
             } else {
                 return `/compose/${this.stack.name}`;
             }
+        },
+
+        webhookUrl() {
+            if (!this.stack.name || this.sourceType !== "git") {
+                return "";
+            }
+            const host = window.location.host;
+            const protocol = window.location.protocol;
+            return `${protocol}//${host}/webhook/git/${encodeURIComponent(this.stack.name)}`;
+        },
+
+        resolvedBaseDomain() {
+            return this.traefikBaseDomainOverride || this.baseDomain || "";
+        },
+
+        traefikHostnamePreview() {
+            if (!this.traefikSubdomain || !this.resolvedBaseDomain) {
+                return "";
+            }
+            return `${this.traefikSubdomain}.${this.resolvedBaseDomain}`;
         },
     },
     watch: {
@@ -516,6 +671,13 @@ export default {
 
         this.requestServiceStatus();
         this.requestDockerStats();
+
+        // Load base domain from settings
+        this.$root.getSocket().emit("getSettings", (res) => {
+            if (res.ok) {
+                this.baseDomain = res.baseDomain || "";
+            }
+        });
     },
     unmounted() {
 
@@ -600,6 +762,29 @@ export default {
                     this.yamlCodeChange();
                     this.processing = false;
                     this.bindTerminal();
+
+                    // Populate metadata fields from loaded stack
+                    const meta = this.stack.metadata;
+                    if (meta) {
+                        this.sourceType = meta.source || "local";
+                        if (meta.git) {
+                            this.gitUrl = meta.git.url || "";
+                            this.gitBranch = meta.git.branch || "main";
+                            this.webhookSecret = meta.git.webhookSecret || "";
+                        }
+                        if (meta.traefik) {
+                            this.traefikEnabled = meta.traefik.enabled || false;
+                            this.traefikSubdomain = meta.traefik.subdomain || "";
+                            this.traefikService = meta.traefik.service || "";
+                            this.traefikPort = meta.traefik.port || 80;
+                            this.traefikBaseDomainOverride = meta.traefik.baseDomainOverride || "";
+                        }
+                    }
+
+                    // Load webhook log for git-backed stacks
+                    if (this.sourceType === "git") {
+                        this.loadWebhookLog();
+                    }
                 } else {
                     this.$root.toastRes(res);
                 }
@@ -638,7 +823,9 @@ export default {
 
             this.bindTerminal();
 
-            this.$root.emitAgent(this.stack.endpoint, "deployStack", this.stack.name, this.stack.composeYAML, this.stack.composeENV, this.isAdd, (res) => {
+            const metadata = this.buildMetadata();
+
+            this.$root.emitAgent(this.stack.endpoint, "deployStack", this.stack.name, this.stack.composeYAML, this.stack.composeENV, this.isAdd, metadata, (res) => {
                 this.processing = false;
                 this.$root.toastRes(res);
 
@@ -652,7 +839,9 @@ export default {
         saveStack() {
             this.processing = true;
 
-            this.$root.emitAgent(this.stack.endpoint, "saveStack", this.stack.name, this.stack.composeYAML, this.stack.composeENV, this.isAdd, (res) => {
+            const metadata = this.buildMetadata();
+
+            this.$root.emitAgent(this.stack.endpoint, "saveStack", this.stack.name, this.stack.composeYAML, this.stack.composeENV, this.isAdd, metadata, (res) => {
                 this.processing = false;
                 this.$root.toastRes(res);
 
@@ -845,6 +1034,82 @@ export default {
                 if (res.ok) {
                     this.requestServiceStatus(); // Refresh service status
                 }
+            });
+        },
+
+        buildMetadata() {
+            const metadata = {
+                source: this.sourceType,
+            };
+            if (this.sourceType === "git") {
+                metadata.git = {
+                    url: this.gitUrl,
+                    branch: this.gitBranch || "main",
+                    webhookSecret: this.webhookSecret || "",
+                };
+            }
+            metadata.traefik = {
+                enabled: this.traefikEnabled,
+                subdomain: this.traefikSubdomain,
+                service: this.traefikService,
+                port: Number(this.traefikPort) || 0,
+                baseDomainOverride: this.traefikBaseDomainOverride || null,
+            };
+            return metadata;
+        },
+
+        loadWebhookLog() {
+            this.$root.emitAgent(this.endpoint, "getWebhookLog", this.stack.name, (res) => {
+                if (res.ok) {
+                    this.webhookLog = res.records || [];
+                }
+            });
+        },
+
+        regenerateSecret() {
+            this.$root.emitAgent(this.endpoint, "regenerateStackWebhookSecret", this.stack.name, (res) => {
+                if (res.ok) {
+                    this.webhookSecret = res.webhookSecret;
+                    this.$root.toastSuccess("Webhook secret regenerated");
+                } else {
+                    this.$root.toastRes(res);
+                }
+            });
+        },
+
+        testWebhook() {
+            this.$root.emitAgent(this.endpoint, "testStackWebhook", this.stack.name, (res) => {
+                if (res.ok) {
+                    const msg = `Webhook test: HTTP ${res.status} — ${res.body}`;
+                    if (res.status === 200) {
+                        this.$root.toastSuccess(msg);
+                    } else {
+                        this.$root.toastError(msg);
+                    }
+                    this.loadWebhookLog();
+                } else {
+                    this.$root.toastRes(res);
+                }
+            });
+        },
+
+        validateSubdomain() {
+            const val = this.traefikSubdomain;
+            if (val && !/^[a-z0-9][a-z0-9-]*$/.test(val)) {
+                this.traefikSubdomain = val.replace(/[^a-z0-9-]/g, "").replace(/^-/, "");
+            }
+        },
+
+        formatTimestamp(ts) {
+            const d = new Date(ts);
+            return d.toLocaleTimeString();
+        },
+
+        copyToClipboard(text) {
+            navigator.clipboard.writeText(text).then(() => {
+                this.$root.toastSuccess("Copied to clipboard");
+            }).catch(() => {
+                this.$root.toastError("Failed to copy");
             });
         },
     }
